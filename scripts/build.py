@@ -1,31 +1,47 @@
-import json, datetime as dt, urllib.request, pathlib, re
-ROOT=pathlib.Path(__file__).resolve().parents[1]
-now=dt.datetime.now(dt.timezone.utc)
-epoch=dt.date(1970,1,1)
-events=[]
-def add(date,name,source):
-    day=(dt.date.fromisoformat(date)-epoch).days
-    if day >= (now.date()-epoch).days: events.append({'day':day,'name':name,'source':source})
-for date,name in [('2027-02-06','ANNULAR SOLAR ECLIPSE'),('2027-08-02','TOTAL SOLAR ECLIPSE'),('2028-01-26','ANNULAR SOLAR ECLIPSE'),('2028-07-22','TOTAL SOLAR ECLIPSE'),('2029-01-14','PARTIAL SOLAR ECLIPSE'),('2030-06-01','ANNULAR SOLAR ECLIPSE'),('2030-11-25','TOTAL SOLAR ECLIPSE')]:
-    add(date,name,'https://eclipse.gsfc.nasa.gov/SEdecade/SEdecade2021.html')
-# Approximate annual meteor shower peak dates, not precise predictions.
-for year in range(now.year,now.year+3):
-    for md,name in [('01-04','QUADRANTIDS PEAK'),('08-12','PERSEIDS PEAK'),('12-14','GEMINIDS PEAK')]: add(f'{year}-{md}',name,'Annual approximate meteor shower peak')
-# Only explicitly named exploration milestones; exclude routine launches.
-url='https://ll.thespacedevs.com/2.3.0/events/upcoming/?limit=50'
-try:
-    req=urllib.request.Request(url,headers={'User-Agent':'OrbitalWatch/0.9'})
-    with urllib.request.urlopen(req,timeout=30) as r: payload=json.load(r)
-    for item in payload.get('results',[]):
-        name=item.get('name','').upper()
-        if not re.search(r'FLYBY|PERIHELION|ORBIT INSERTION|LUNAR LANDING|MARS LANDING|ASTEROID SAMPLE',name): continue
-        date=item.get('date','')[:10]
-        name=re.sub(r'[^A-Z0-9 -]',' ',name)
-        name=' '.join(name.split())
-        if len(name)>30: name=name[:27].rsplit(' ',1)[0]+'...'
-        if date and name: add(date,name,url)
-except Exception as exc: print('Optional mission feed unavailable:',exc)
-events.sort(key=lambda e:(e['day'],e['name']))
-out=ROOT/'public'; out.mkdir(exist_ok=True)
-(out/'orbital.json').write_text(json.dumps({'version':1,'generated':now.isoformat(),'events':events[:24]},separators=(',',':'))+'\n')
-print('Published',len(events[:24]),'events')
+"""Orbital server 3. Compatible with the original Pages workflow and FR255 v0.9.1."""
+import datetime as dt
+import itertools
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+
+# Single-file upgrade for the existing GitHub runner. Verify the PyPI wheel.
+if __name__ == '__main__' and __import__('os').environ.get('GITHUB_ACTIONS') == 'true':
+    subprocess.run([sys.executable,'-m','pip','install','--only-binary=:all:',
+                    '--no-deps','--require-hashes','-r','/dev/stdin'],check=True,
+                   input=b'astronomy-engine==2.1.19 --hash=sha256:232ba7dd2bbf42225c48be6721b676e8c6c079dbd4588d2781dfa68adcb6f67f\n')
+import astronomy as astro
+
+ROOT = Path(__file__).resolve().parents[1]
+DAY = dt.timedelta(days=1)
+EPOCH = dt.date(1970,1,1)
+LL = 'https://ll.thespacedevs.com/2.3.0/'
+CAD = 'https://ssd-api.jpl.nasa.gov/cad.api'
+JPL = 'https://ssd.jpl.nasa.gov/api/horizons.api'
+AE = 'Astronomy Engine 2.1.19'
+SHOWERS = {'01-04':'Quadrantids','04-22':'Lyrids','05-06':'Eta Aquariids',
+           '07-30':'S Delta Aquariids','08-12':'Perseids','10-21':'Orionids',
+           '11-17':'Leonids','12-14':'Geminids','12-22':'Ursids'}
+
+def fetch(url):
+    req=urllib.request.Request(url,headers={'User-Agent':'OrbitalCalendar/3.0','Accept':'application/json'})
+    with urllib.request.urlopen(req,timeout=35) as stream:
+        return json.load(stream)
+
+def sky(today,add):
+    start=astro.Time.Parse(today.isoformat())
+    until=start.ut+366
+    def event(t,name,rank):
+        add(t.Utc().date(),name,rank,AE)
+    q=astro.SearchMoonQuarter(start)
+    while q.time.ut<until:
+        name=['New Moon','First Quarter Moon','Full Moon','Last Quarter Moon'][q.quarter]
+        if q.quarter==2 and astro.GeoMoon(q.time).Length()*149597870.7<360000:
+            name='Supermoon'
+        event(q.time,name,3 if name=='Supermoon' else 1)
+        q=astro.NextMoonQuarter(q)
