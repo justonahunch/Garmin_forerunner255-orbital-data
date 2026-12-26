@@ -1,4 +1,4 @@
-"""Orbital server 3. Compatible with the original Pages workflow and FR255 v0.9.1."""
+"""Orbital server 4. Compatible with the original Pages workflow and FR255 v0.9.1."""
 import datetime as dt
 import itertools
 import json
@@ -170,10 +170,61 @@ def build(now,get=fetch):
     assert len(json.dumps(feed))<1800
     return feed,dict(generated=now.isoformat(),sources=status,calendar=sorted(rows,key=lambda r:r['day']),selected=picks)
 
-if __name__=='__main__':
-    feed,report=build(dt.datetime.now(dt.timezone.utc))
-    out=ROOT/'public'
+# Optional config.json lives at the root of the data repository.
+DEFAULTS = dict(revision=1,syncHours=24,retryMinutes=30,spacecraft=True,
+                spacecraftLabels=True,moon=True,pluto=True,countdown=True,
+                amberEvent=True,sunColor="FFAA00")
+def settings(path):
+    raw=json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    if not isinstance(raw,dict) or set(raw)-set(DEFAULTS):
+        raise ValueError("Unknown config key or invalid object")
+    c={**DEFAULTS,**raw}
+    for k,v in DEFAULTS.items():
+        if type(c[k]) is not type(v): raise ValueError("Bad type for "+k)
+    for k,lo,hi in [('revision',1,999999),('syncHours',1,72),('retryMinutes',15,60)]:
+        if not lo<=c[k]<=hi: raise ValueError("Out of range "+k)
+    if not re.fullmatch('[0-9a-fA-F]{6}',c['sunColor']): raise ValueError("Invalid sunColor")
+    return c
+
+TARGETS={'V1':-31,'V2':-32,'NH':-98,'P10':-23,'P11':-24}
+def spacecraft(today,get):
+    points=[]
+    details={}
+    for label,target in TARGETS.items():
+        params=dict(COMMAND=str(target),CENTER='500@10',EPHEM_TYPE='VECTORS',
+                    START_TIME=str(today),STOP_TIME=str(today+DAY),STEP_SIZE='1 d',
+                    VEC_TABLE='2',CSV_FORMAT='YES',OUT_UNITS='AU-D')
+        url=JPL+'?'+urllib.parse.urlencode({k:"'"+v+"'" for k,v in params.items()})
+        try:
+            line=get(url)['result'].split('$$SOE')[1].strip().splitlines()[0].split(',')
+            if abs(float(line[0])-2440587.5-(today-EPOCH).days)>0.001: raise ValueError('Bad epoch')
+            x,y,z=map(float,line[2:5])
+            d=math.hypot(x,y,z)
+            if not 50<d<500: raise ValueError('Bad range')
+            # Geometric J2000 ecliptic, compressed outer band of the original face.
+            a=math.atan2((0.4*y-0.916515*z)*2,x)
+            r=108+min(10,(d-60)/12)
+            xy=[round(130+r*math.cos(a)),round(99+0.5*r*math.sin(a))]
+            points.extend(xy)
+            details[label]=dict(au=round(d,5),pixel=xy,source=url)
+        except Exception as exc:
+            print('::warning::',label,str(exc)[:120])
+            details[label]='unavailable'
+            points.extend([-1,-1])
+    return points,details
+
+def publish(now,get=fetch,root=ROOT):
+    c=settings(root/'config.json')
+    feed,report=build(now,get)
+    xy,details=spacecraft(now.date(),get)
+    report.update(spacecraft=details,config=c)
+    cfg=[int(v,16) if k=='sunColor' else int(v) for k,v in c.items()]
+    extended=dict(feed,format=10,cfg=cfg,xy=xy,epoch=(now.date()-EPOCH).days)
+    out=root/'public'
     out.mkdir(exist_ok=True)
-    (out/'orbital.json').write_text(json.dumps(feed,separators=(',',':'))+'\n')
-    (out/'calendar.json').write_text(json.dumps(report,indent=2)+'\n')
-    print(report['sources'],feed['events'][:3])
+    for name,value in [('orbital',feed),('v10',extended),('calendar',report)]:
+        (out/(name+'.json')).write_text(json.dumps(value,separators=(',',':'))+'\n')
+    print(report['sources'],feed['events'][:3],cfg,xy)
+
+if __name__=='__main__':
+    publish(dt.datetime.now(dt.timezone.utc))
