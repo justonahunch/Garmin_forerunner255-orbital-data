@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 2,
   "syncHours": 24,
   "retryMinutes": 30,
   "spacecraft": true,
@@ -8,5 +8,5 @@
   "pluto": true,
   "countdown": true,
   "amberEvent": true,
-  "sunColor": "FFAA00"
+  "sunColor": "FF0000"
 }
